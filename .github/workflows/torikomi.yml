@@ -1,0 +1,102 @@
+# ─────────────────────────────────────────
+# 元の置き場から取りこんで公開する（自動）
+#   元（本物。直すのはこちら）: nomurakougyouipad-oss/yotsuba-zairyo
+#   この置き場（写し）        : sorakami6-cloud/yotsuba-zairyo
+# ・15分ごとに元を見て、変わっていたら同じ中身にしてネットに出す
+# ・ここを直接直しても、次の取りこみで元と同じにもどる（.github だけ残す）
+# ・今すぐ取りこむ: Actions → このワークフロー → Run workflow
+# ・止める: Actions → このワークフロー → … → Disable workflow
+# ─────────────────────────────────────────
+name: 元の置き場から取りこんで公開
+
+on:
+  schedule:
+    - cron: "4,19,34,49 * * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+concurrency:
+  group: torikomi
+  cancel-in-progress: false
+
+env:
+  MOTO: https://github.com/nomurakougyouipad-oss/yotsuba-zairyo.git
+  MOTO_BRANCH: main
+
+jobs:
+  torikomi:
+    name: 元とくらべて取りこむ
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    outputs:
+      changed: ${{ steps.sync.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: 元とくらべて、ちがっていたら同じ中身にする
+        id: sync
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add moto "$MOTO"
+          git fetch --no-tags --quiet moto "$MOTO_BRANCH"
+          MOTO_SHA=$(git rev-parse FETCH_HEAD)
+          MIJIKAI=$(git rev-parse --short FETCH_HEAD)
+
+          ONAJI=yes
+          git merge-base --is-ancestor "$MOTO_SHA" HEAD || ONAJI=no
+          git diff --quiet "$MOTO_SHA" HEAD -- . ':(exclude).github' || ONAJI=no
+
+          if [ "$ONAJI" = yes ]; then
+            echo "元（$MIJIKAI）と同じです。何もしません。" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if ! git merge-base --is-ancestor "$MOTO_SHA" HEAD; then
+            git merge -s ours --no-commit --allow-unrelated-histories "$MOTO_SHA"
+          fi
+          git read-tree -u --reset "$MOTO_SHA"
+          git rm -r -q --cached --ignore-unmatch .github
+          rm -rf .github
+          git checkout HEAD -- .github
+          git commit -q -m "元の置き場から取りこみ（$MIJIKAI）"
+          git push --quiet origin HEAD:main
+          echo "元（$MIJIKAI）と同じ中身にしました。" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: 予定の実行が止まらないようにする
+        if: github.event_name == 'schedule'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/torikomi.yml/enable"
+
+  koukai:
+    name: ネットに出す
+    needs: torikomi
+    if: needs.torikomi.outputs.changed == 'true' || github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: .
+      - id: deploy
+        uses: actions/deploy-pages@v5
