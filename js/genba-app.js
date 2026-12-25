@@ -23,7 +23,7 @@ import { yen, linePrice, priceText, reqMoney, deliverPlan, lineStates, waitText 
 import { attachHTML, fillPhotos, deletePhoto, openWebSearch } from "./shashin.js";
 import { initNav, go as navGo, back as navBack, peek as navPeek } from "./modoru.js";
 import { wirePlaceHint } from "./basho.js";
-import { ZK_PLACE, zvHTML, zvListHTML, zvTabsHTML, zvAtText, zvClick } from "./zaiko.js";
+import { ZK_PLACE, zvHTML, zvListHTML, zvTabsHTML, zvAtText, zvPlHTML, zvClick } from "./zaiko.js";
 
 const CAT_KEY = "yotsuba-zairyo-cat";   // さいごに見た種類（この端末だけ）
 const byOrder = ([, a], [, b]) => (a.order ?? 999) - (b.order ?? 999);
@@ -39,9 +39,9 @@ function progress(r, os = []) {
   const act = os.filter(o => o.status !== "cancelled");
   // 品物を全部「注文しない」にした依頼（11/10。事務所が、ほかで手配したときなど）
   const all = Object.values(r.lines || {}), skipped = all.filter(l => l && l.skip).length;
-  // 工場の在庫から全部出した品物（12/4）：注文はしない。現場が伊予工場に取りに来る
+  // 工場の在庫から全部出した品物（12/4）：注文はしない。現場が、品物の置き場の工場に取りに来る
   const stocked = all.filter(l => l && l.stock && Number(l.stock.qty) >= Number(l.qty)).length;
-  if (!act.length && stocked && stocked + skipped === all.length) return { step: 3, label: zkPickup(all.find(l => l && l.stock)) };
+  if (!act.length && stocked && stocked + skipped === all.length) return { step: 3, label: zkPickup(...all) };
   if (!act.length) return skipped && skipped === all.length ? { step: 2, label: "事務所：注文しないにした" } : { step: 1, label: "事務所で確認中" };
   const names = [...new Set(act.map(o => o.supplierName))].join("・");
   const orderedAt = Math.min(...act.map(o => o.orderedAt || Infinity));
@@ -50,7 +50,7 @@ function progress(r, os = []) {
   if (r.status === "ordered" && arrived.length === act.length) {
     // 届け先：事務所が注文のときに変えた（手で書いた所も。11/27）ら、その届け先。注文ごとにちがえば依頼の届け先
     const pls = [...new Set(arrived.map(o => o.basho || r.basho || ""))];
-    return { step: 3, label: `届いた（${(pls.length === 1 ? pls[0] : r.basho) || "届け先"}）${all.some(l => l && l.stock && Number(l.stock.qty) > 0) ? `・在庫の分は${zkPlace(all.find(l => l && l.stock && Number(l.stock.qty) > 0))}に取りに来てください` : ""}`, orderedAt, arrivedAt: Math.max(...arrived.map(o => o.arrivedAt || 0)) };
+    return { step: 3, label: `届いた（${(pls.length === 1 ? pls[0] : r.basho) || "届け先"}）${all.some(l => l && l.stock && Number(l.stock.qty) > 0) ? `・在庫の分は${zkPlaces(all)}に取りに来てください` : ""}`, orderedAt, arrivedAt: Math.max(...arrived.map(o => o.arrivedAt || 0)) };
   }
   const some = act.some(o => o.status === "wait" && lineStates(o).some(x => x.st === "a" || x.st === "p"));   // 品物ごとに一部届いた（12/11）
   const label = r.status !== "ordered" ? "一部を注文した" : arrived.length || some ? "一部が届いた" : "事務所が注文した";
@@ -58,10 +58,12 @@ function progress(r, os = []) {
   const plans = act.filter(o => deliverPlan(o)).map(o => o.deliverDate).sort();
   return { step: 2, label: `${label}（${names}）${plans.length ? `・${kibouText(plans[plans.length - 1])} 届く予定` : ""}`, orderedAt };
 }
-/** 工場の在庫から出した品物（12/4 持ち主：現場が伊予工場に取りに来る）。どこの工場かは、品物の「在庫から」の印の place（届け先の一覧の番号） */
+/** 工場の在庫から出した品物（12/4 持ち主：現場が工場に取りに来る。伊予工場か松前工場かは品物ごと。12/25）。どこの工場かは、品物の「在庫から」の印の place（届け先の一覧の番号） */
 const ZK_PLACES = { p1: "松前工場", p2: "伊予工場", p3: "東方工場" };
 const zkPlace = l => ZK_PLACES[(l && l.stock && l.stock.place) || "p2"] || "工場";
-const zkPickup = l => `工場の在庫から出します（${zkPlace(l)}に取りに来てください）`;
+/** 在庫から出した品物の工場ぜんぶ（両方の工場から出したら「伊予工場と松前工場」。12/25） */
+const zkPlaces = ls => [...new Set(ls.filter(l => l && l.stock && Number(l.stock.qty) > 0).map(zkPlace))].join("と");
+const zkPickup = (...ls) => `工場の在庫から出します（${zkPlaces(ls)}に取りに来てください）`;
 /* ---------- 工事で見る（12/9）：写しの品物のようす ----------
    s：c＝事務所で確認中・w＝注文した・p＝一部届いた・a＝届いた・z＝工場の在庫から（全部）・n＝事務所：注文しない・x＝事務所が取り消した（12/11）
    wl＝まだのわけ（納期おくれ 12/18ごろ。オレンジの札）・cxr＝一部届いて、のこりは取り消し
@@ -129,7 +131,7 @@ export function startGenbaApp(main, me) {
   };
   // 工場の在庫（12/10）：zvOn＝写しがある（職人さんに見せる がオン）・zvUi＝見るだけの画面の、種類のタブ・まとめた行・さがす字・品物順／棚ごと
   let zvOn = false, zvWatching = false;
-  const zvUi = { tab: "", grp: "", q: "", view: "name" };
+  const zvUi = { pl: "", tab: "", grp: "", q: "", view: "name" };   // pl＝見ている工場（""＝全部。12/25）
   // 工事で見る：kjCb＝開いている工事（"" なら工事をえらぶ画面）・kjQ＝工事をさがす字・kjOwner＝担当でしぼる・kjF＝全部／まだ／届いた・kjJq＝工事の中でさがす字
   let kjCb = "", kjQ = "", kjOwner = "", kjF = "all", kjJq = "", kjMore = false, kjWatching = false;
   const ordersFor = reqId => st.orders.filter(o => o.reqId === reqId);
@@ -476,6 +478,7 @@ export function startGenbaApp(main, me) {
     if (!L || !st.zv) return draw();
     L.innerHTML = zvListHTML(st.zv, st.catalog, zvUi);
     const T = $("#zvTabs", body); if (T) T.innerHTML = zvTabsHTML(st.zv, st.catalog, zvUi);
+    const P = $("#zvPl", body); if (P) P.innerHTML = zvPlHTML(st.zv, zvUi);   // 全部／伊予工場／松前工場（12/25）
     const A = $("#zvAt", body); if (A) A.textContent = zvAtText(st.zv);
   }
   /** データが変わったとき：見ていた品物・まとめた行を同じ高さにのこす */

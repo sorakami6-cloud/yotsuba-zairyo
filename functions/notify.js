@@ -29,6 +29,8 @@
 // - 12/5（野村さん 案A）：在庫のアプリ（zaiko.html・在庫の端末 zr_role zaiko）。トークンは /zairyo/notify/zaikoTokens/{トークン} = {uid, name, ua, at}。
 //   在庫の通知（在庫から出しました・工場の在庫が少ない）は、在庫の係の事務所のパソコンと、在庫の係の在庫のアプリの両方へ（どちらも同じ名前の端末にはのぞく）。
 //   在庫のアプリへの通知は、押すと在庫のアプリ（./zaiko.html）。少ないの文は「事務所に、在庫用の注文をたのんでください」。依頼などの通知は送らない
+// 12/25 野村さん：工場の在庫は1つ（品物ごとに place＝伊予工場／松前工場）。在庫の通知（少なくなった・在庫から出した）は、今までどおり在庫の係の端末だけに、両方の工場の分を送る。
+//   文に、品物の置き場の工場の名前を入れる。係でない在庫のアプリの端末（入れる・出すはできる）には送らない
 import { onValueCreated, onValueWritten } from "firebase-functions/v2/database";
 import { onSchedule } from "firebase-functions/v2/scheduler";
 import { logger } from "firebase-functions/v2";
@@ -99,7 +101,7 @@ async function officeTokens(kind = "all") {
 }
 
 /** 在庫のアプリの端末のトークン [{token, name, uid}]（12/5 案A）。在庫の端末として登録されていない端末のトークンは消す。
- *  keepers＝在庫の係（watch）の端末だけ（係からはずされた端末には送らない。トークンは残す：合言葉でもどれるため） */
+ *  keepers＝在庫の係（watch）の端末だけ（係でない端末には送らない。トークンは残す：あとで係にすると届くように） */
 async function zaikoAppTokens(keepers = true) {
   const [tokens, devices] = await Promise.all([db().ref(ZAIKO_TOKENS).get(), db().ref("zairyo/devices").get()]);
   const dev = devices.val() || {}, list = [], gone = {};
@@ -290,6 +292,8 @@ export const zairyoNotifyTest = onValueCreated({ ...OPTS, ref: "/zairyo/notify/t
 const ZAIKO_LOW = "zairyo/notify/zaikoLow";   // 「少ない」を知らせた品物 {場所_品物: 時刻}（サーバーだけが書く）
 const ZAIKO_TTL = 3 * 24 * 3600;               // 電源が切れていても、3日のあいだは、つけたときに届く
 const ZAIKO_PLACE = { p1: "松前工場", p2: "伊予工場", p3: "東方工場" };
+/** 品物・記録の置き場の工場の名前（12/25。place がない前からの品物は、在庫の場所＝伊予工場） */
+const factoryOf = (x, place) => ZAIKO_PLACE[(x && x.place) || place] || "工場";
 const fmt = v => { const x = Number(v); return Number.isFinite(x) ? String(x) : ""; };
 /** 【在庫から出しました】の文（g＝出した記録・app＝在庫のアプリへ送る文（押すと在庫のアプリ）） */
 export function zaikoOutMessage(place, id, g, app = false) {
@@ -299,7 +303,7 @@ export function zaikoOutMessage(place, id, g, app = false) {
   const am = Object.values(g.alloc || {}).filter(a => a && a.amari).reduce((t, a) => t + (Number(a.q) || 0), 0);
   return {
     title: `【在庫から出しました】${show(g.chuban)} ${show(g.kenmei)}`.slice(0, 60),
-    body: [`${show(g.spec)} ${fmt(q)}${u}（${who ? `${who}さんの分・` : ""}${by}が出しました）`.slice(0, 100), `${am ? `余りから ${fmt(am)}${u}（0円）・` : ""}${ZAIKO_PLACE[place] || "工場"}の残り ${fmt(g.to)}${u}`].join("\n"),
+    body: [`${show(g.spec)} ${fmt(q)}${u}（${who ? `${who}さんの分・` : ""}${by}が出しました）`.slice(0, 100), `${am ? `余りから ${fmt(am)}${u}（0円）・` : ""}${factoryOf(g, place)}の残り ${fmt(g.to)}${u}`].join("\n"),
     tag: `zaikoout_${id}`, ...(app ? { url: URL_ZAIKO } : { url: URL_OFFICE + "#zaiko", view: "zaiko" }),
   };
 }
@@ -314,12 +318,12 @@ export function zaikoLowPlan(x, pending, marked) {
 export function zaikoLowMessage(place, iid, x, app = false) {
   const u = show(x.unit);
   return {
-    title: `【工場の在庫が少ない】${ZAIKO_PLACE[place] || "工場"}`.slice(0, 60),
+    title: `【工場の在庫が少ない】${factoryOf(x, place)}`.slice(0, 60),
     body: [`${show(x.spec)} 残り ${fmt(x.qty)}${u}（知らせる数 ${fmt(x.min)}${u}）`.slice(0, 100), app ? "事務所に、在庫用の注文をたのんでください" : "在庫用に注文してください（台帳の「前と同じに注文」）"].join("\n"),
     tag: `zaikolow_${iid}`, ...(app ? { url: URL_ZAIKO } : { url: URL_OFFICE + "#zaiko", view: "zaiko" }),
   };
 }
-/** 在庫の通知を、在庫の係の事務所のパソコンと、在庫の係の在庫のアプリへ送る（byUid＝出した端末。その端末と同じ名前の端末にはのぞく）。msgOf(app) で文を作る */
+/** 在庫の通知を、在庫の係の事務所のパソコンと、在庫のアプリへ送る（byUid＝出した端末。その端末と同じ名前の端末にはのぞく）。msgOf(app) で文を作る */
 async function sendZaiko(msgOf, byUid = "") {
   const [office, app, devices] = await Promise.all([
     officeTokens("zaiko"), zaikoAppTokens(),

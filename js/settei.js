@@ -828,7 +828,7 @@ function devHTML() {
       <div class="block"><h3>${title}（${xs.length}台）</h3>
         ${xs.length ? `<ul class="devs">${xs.map(([uid, d]) => devRow(uid, d, uid === meUid)).join("")}</ul>` : '<p class="muted">まだありません。</p>'}
         ${twice ? `<p class="hint">同じ名前が2つ以上あるときは、登録した日時で見分けてください。使わなくなった${role === "genba" ? "スマホ" : "端末"}は消します。${role === "genba" ? "iPhone では、Safari とホーム画面の「よつば資材便」が、別々の端末として登録されます。" : ""}</p>` : ""}
-        ${role === "zaiko" ? '<p class="hint">在庫のアプリ（資材便 在庫）を、在庫の合言葉で登録した端末です。消すと、在庫の係からもはずれます。</p>' : ""}
+        ${role === "zaiko" ? '<p class="hint">在庫のアプリ（資材便 在庫）を、在庫の合言葉で登録した端末です。どの端末でも、伊予工場と松前工場の品物を入れる・出す・数を直すができます（だれがしたかは記録に残ります）。使わせたくない端末は、ここで消してください。在庫の通知（少なくなった・在庫から出した）は、在庫の係の端末だけに届きます。</p>' : ""}
         ${role === "ogawa" ? '<p class="hint">小川P請求（小川ポンプ請求アプリ）で「資材便とつなぐ」をした端末です。読めるのは、小川ポンプの工事の材料費の合計だけです（注文・材料屋・単価は読めません）。消すと、その端末の小川P請求に材料費が出なくなります。</p>' : ""}
       </div>`;
   };
@@ -872,6 +872,24 @@ async function zkJoin() {
   finally { zkkBusy = false; draw(true); }
 }
 
+/* 在庫のアプリの端末を在庫の係にする・はずす（12/25）：係にすると、在庫の通知（両方の工場の分）が届き、「職人さんに見せる」も変えられる。
+   登録しただけの端末は係ではない（入れる・出すはできる）。できるのは在庫の係のパソコンだけ（zairyoZaikoKeeper の add・remove） */
+let zkaBusy = "";
+function zkAppHTML(uid, d) {
+  if (d.role !== "zaiko") return "";
+  const on = !!(S.zkw || {})[uid], can = !!(auth.currentUser && (S.zkw || {})[auth.currentUser.uid]);
+  return `<span class="dev-zk"><span>在庫の通知：<b>${on ? "届く（在庫の係）" : "届かない"}</b></span>${can ? `<button type="button" class="linkbtn" data-zkapp="${esc(uid)}" data-v="${on ? "f" : "t"}"${zkaBusy ? " disabled" : ""}>${on ? "係からはずす" : "在庫の係にする（通知が届く）"}</button>` : ""}</span>`;
+}
+async function zkAppSet(uid, on) {
+  if (zkaBusy) return;
+  const d = (S.dev || {})[uid] || {};
+  zkaBusy = uid; draw(true);
+  try {
+    await call("zairyoZaikoKeeper")({ action: on ? "add" : "remove", place: ZK_PLACE, uid });
+    toast(`${d.name || "端末"}（${d.kiki || "在庫のアプリ"}）${on ? "を在庫の係にしました。その端末のアプリの ⚙ で通知をオンにすると、届きます" : "を在庫の係からはずしました（入れる・出すは、今までどおりできます）"}`);
+  } finally { zkaBusy = ""; draw(true); }
+}
+
 /** 最後に開いた日：今日 9:05／きのう 18:30／3日前（10/9） */
 function lastOpen(ms) {
   const d = new Date(ms), t = new Date();
@@ -890,7 +908,8 @@ function devRow(uid, d, me) {
       <span class="dev-name"><span><b>${d.role === "sup" ? esc(d.supName || "材料屋") + "・" : ""}${esc(d.name || "（名前なし）")}</b>${d.kiki ? ` <span class="kiki">${esc(d.kiki)}</span>` : ""}</span>
         ${me ? '<span><span class="tag">いま使っているこのパソコン</span></span>' : ""}
         <span class="muted">登録 ${d.registeredAt ? when(d.registeredAt) : "—"}</span>
-        <span class="${old ? "hint warn" : "muted"}">最後に開いた ${d.seenAt ? lastOpen(d.seenAt) : "（まだ記録なし）"}${old ? `・${OLD_DAYS}日以上使っていません` : ""}</span></span>
+        <span class="${old ? "hint warn" : "muted"}">最後に開いた ${d.seenAt ? lastOpen(d.seenAt) : "（まだ記録なし）"}${old ? `・${OLD_DAYS}日以上使っていません` : ""}</span>
+        ${zkAppHTML(uid, d)}</span>
       ${me ? '<span class="muted">ここからは消せません</span>'
         : ask === k ? `<span class="kask">本当に消しますか？ ${d.role === "ogawa" ? "この端末の小川P請求に、材料費が出なくなります。もう一度つなぐときは、小川P請求の合言葉で登録しなおします。" : "この端末では、よつば資材便が使えなくなります。もう一度使うときは、合言葉で登録しなおします。"}
           <span class="row"><button type="button" class="btn danger" data-devdelyes="${esc(uid)}">消す</button><button type="button" class="btn" data-askno>やめる</button></span></span>`
@@ -1096,6 +1115,7 @@ async function onClick(e) {
   if ("kjcopy" in d) return koujiRebuild();   // data-kouji は事務所の画面の工事のカードで使っているので、べつの名前
   if ("zkcopy" in d) return zaikoCopyRebuild();   // 工場の在庫の写し（12/10）
   if ("zkjoin" in d) return zkJoin();   // このパソコンを在庫の係にする（12/17）
+  if (d.zkapp) return zkAppSet(d.zkapp, d.v === "t");   // 在庫のアプリの端末を在庫の係にする・はずす（12/25）
   if ("aiping" in d) return pingAi();
   if ("pushon" in d) return pushDo("on");
   if ("faxtest" in d) return faxTest();
